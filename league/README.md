@@ -150,7 +150,43 @@ in the starting lineup. The waiver board ranks on this rather than total
 points, because a streaming quarterback who sat half the weeks he was owned
 scored plenty that never reached a scoreboard. Both numbers are shown.
 
-## Three things that will bite anyone editing this
+**Paths % (playoff predictor)** — the share of the ways the season can still
+finish in which a manager makes the playoffs. With two weeks and twelve games
+left that is all 4,096 of them, enumerated rather than sampled, every game
+counted both ways. It is deliberately *not* a forecast: nothing in it knows
+which teams are good, so a 9-3 team and a 2-10 team playing each other are a
+coin flip. What enumerating buys instead is the absolutes — clinched means no
+combination of results misses, eliminated means none gets in, and no number of
+simulations can establish either. The tab says so on the page.
+
+Points are held at what each team has actually scored, because a scenario sets
+wins and losses and cannot set scores — and points are the tiebreaker. As of
+week 12 the cut line falls between two teams on the same record in 61% of
+finishes, so for most of the field the sixth spot comes down to points nobody
+has scored yet. A fully-picked scenario reports its seeding as the thing it is:
+one finish, with today's points.
+
+## Four things that will bite anyone editing this
+
+**The playoff seeding rule was read off ESPN's answers, not its documentation.**
+The best team in each division takes the top seeds — as many as there are
+divisions — ordered among themselves by the same key as everyone else, which is
+wins, then total points scored. That is the only rule that reproduces all 56
+published seeds, and it is not cosmetic: in the live 2026 standings it lifts the
+*fifth*-best record to the 3 seed and drops the third-best to 4, exactly as ESPN
+has it. It lives in one place, `stats.playoff_seeding`, and `verify` check 6
+re-runs it against every team-season after every ingest. `seasons.seeding_rule`
+is stored rather than assumed because a commissioner can change the tiebreaker
+in one click, and check 6 fails if it is ever anything but `TOTAL_POINTS_SCORED`.
+
+The browser implements none of this. Python enumerates every finish and ships
+the seed orders as one base-36 character per team; `app.js` filters them by the
+picks and counts. Division winners occupy the first *n* seeds of every order, so
+even "who won the division" is read off the encoding rather than recomputed.
+The cap is `stats.MAX_SCENARIO_BITS` = 14: past it the tab shows the standings
+and the remaining schedule and says scenarios are not enumerable yet, which is
+honest in a way a sampled approximation would not be.
+
 
 **All-play must be reduced to a per-week rate before it is summed.** The league
 grew from 10 teams to 12 in 2024. Beating 9 of 9 and beating 11 of 11 are both
@@ -184,8 +220,8 @@ above `build_moves` has the counts behind each of those choices.
 | `config.py` | paths, ESPN id maps, the league's shape |
 | `espn.py` | the ESPN client and the disk cache under `data/cache/league/` |
 | `ingest.py` | pulls a season and writes `seasons`/`teams`/`matchups`/`team_weeks`/`lineups`/`moves` |
-| `stats.py` | pure functions: optimal lineup, all-play, expected wins |
-| `verify.py` | reconciles stored scores against ESPN's own; run after every ingest |
+| `stats.py` | pure functions: optimal lineup, all-play, expected wins, playoff seeding and scenario enumeration |
+| `verify.py` | reconciles stored scores and playoff seeds against ESPN's own; run after every ingest |
 | `queries.py` | the read layer, one function per view |
 | `main.py` | FastAPI routes and the one write (`POST /api/refresh`) |
 | `export.py` | freezes every API answer into `docs/` for GitHub Pages |

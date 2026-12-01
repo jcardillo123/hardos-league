@@ -192,6 +192,14 @@ def main() -> int:
             } for scope, y in [("all", None)] + [(str(y), y) for y in years]
         })
 
+        # Every season, not just the live one. A finished season still answers
+        # "who got in, and on what seed", from the same seeding function - so
+        # the season picker has something to show everywhere, and the one
+        # season with scenarios left is not a special case in the UI.
+        total += _write("playoffs.json", {
+            str(y): queries.playoff_picture(conn, y) for y in years
+        })
+
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         total += _write("manifest.json", {
             "generated_at": stamp,

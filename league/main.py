@@ -199,6 +199,25 @@ def api_moves(season: int | None = None):
 
 
 # --------------------------------------------------------------------------- #
+#  5. playoff predictor
+# --------------------------------------------------------------------------- #
+
+@app.get("/api/playoffs/{season}")
+def api_playoffs(season: int):
+    """Standings, the unplayed schedule, and every finish still open.
+
+    One answer rather than three: the scenario board, the seed board and the
+    paths table all read the same enumeration, and splitting them across
+    requests would let the page render two of them against different data.
+    """
+    with db.session() as conn:
+        out = queries.playoff_picture(conn, season)
+    if not out:
+        raise HTTPException(404, f"Season {season} is not ingested.")
+    return out
+
+
+# --------------------------------------------------------------------------- #
 #  refresh
 # --------------------------------------------------------------------------- #
 

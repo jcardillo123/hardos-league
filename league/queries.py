@@ -19,6 +19,10 @@ Two conventions run through the whole module:
     instead of summed counts.
 """
 
+import json
+
+from . import stats
+
 # Expected wins contributed by one team-week: the share of the league it
 # outscored, which is a whole win when it beat everybody. Guarded against a
 # zero denominator so a week with no opponents recorded contributes nothing
@@ -831,3 +835,97 @@ def transaction_summary(conn, season: int | None = None) -> list[dict]:
     out.sort(key=lambda d: (-d["trade_net"], -d["pickup_started"],
                             d["owner_label"] or "", d["owner_guid"]))
     return out
+
+
+# --------------------------------------------------------------------------- #
+#  playoff picture
+# --------------------------------------------------------------------------- #
+
+def playoff_picture(conn, season: int) -> dict:
+    """Where the season stands, and every way it can still finish.
+
+    The seeding itself comes from `stats.playoff_seeding`, which reproduces the
+    seeds ESPN publishes for all 56 team-seasons on record; this function only
+    feeds it rows and labels the answer. That split is deliberate - the rule
+    lives in one place, `verify` checks it against ESPN after every ingest, and
+    the browser never implements any of it.
+
+    `games` is the unplayed regular-season schedule in the exact order the
+    scenario masks use, so bit *i* of a mask is "the home team of games[i] won".
+    `matchup_id` is ESPN's own ordering within a week, which keeps that order
+    stable across a re-ingest - a scenario a league mate shares is a list of
+    bits, and it has to still mean the same thing tomorrow.
+    """
+    row = conn.execute(
+        "SELECT season, league_name, n_teams, reg_weeks, playoff_teams, "
+        "       divisions, seeding_rule, complete "
+        "FROM seasons WHERE season = ?", (season,)
+    ).fetchone()
+    if not row:
+        return {}
+    meta = dict(row)
+    division_names = {d.get("id"): d.get("name")
+                      for d in json.loads(meta.pop("divisions") or "[]")}
+
+    teams = [dict(r) for r in conn.execute(
+        "SELECT team_id, owner_guid, owner_label, team_name, abbrev, "
+        "       division_id, wins, losses, ties, points_for, points_against, "
+        "       playoff_seed "
+        "FROM teams WHERE season = ? ORDER BY team_id", (season,)
+    )]
+    if not teams:
+        return {}
+
+    games = [dict(r) for r in conn.execute(
+        "SELECT week, matchup_id, home_team, away_team "
+        "FROM matchups WHERE season = ? AND is_playoff = 0 "
+        "  AND winner = 'UNDECIDED' AND week <= ? "
+        "ORDER BY week, matchup_id", (season, meta["reg_weeks"] or 0)
+    )]
+    played = conn.execute(
+        "SELECT COALESCE(MAX(week), 0) FROM matchups WHERE season = ? "
+        "  AND is_playoff = 0 AND winner != 'UNDECIDED'", (season,)
+    ).fetchone()[0]
+
+    outlook = stats.playoff_outlook(
+        teams, [(g["week"], g["home_team"], g["away_team"]) for g in games],
+        meta["playoff_teams"] or 6)
+
+    by_id = {t["team_id"]: t for t in teams}
+    for o in outlook.pop("teams"):
+        by_id[o.pop("team_id")].update(o)
+    for t in teams:
+        t["division_name"] = division_names.get(t["division_id"])
+        t["points_for"] = round(t["points_for"] or 0.0, 1)
+        t["points_against"] = round(t["points_against"] or 0.0, 1)
+        # The seed as things stand, from the same function that seeds every
+        # hypothetical finish - so the board cannot disagree with the scenarios
+        # underneath it. For a season already in the books this comes back
+        # equal to ESPN's own `playoff_seed`, which is what `verify` asserts.
+        t["remaining"] = sum(1 for g in games
+                             if t["team_id"] in (g["home_team"], g["away_team"]))
+    order = stats.playoff_seeding(teams)
+    for seed, tid in enumerate(order, start=1):
+        by_id[tid]["seed"] = seed
+    teams.sort(key=lambda t: t["seed"])
+
+    for g in games:
+        for side in ("home", "away"):
+            t = by_id.get(g[f"{side}_team"]) or {}
+            g[f"{side}_label"] = t.get("owner_label")
+            g[f"{side}_abbrev"] = t.get("abbrev")
+            g[f"{side}_record"] = f"{t.get('wins', 0)}-{t.get('losses', 0)}"
+
+    return {
+        **meta,
+        "weeks_played": played,
+        "over": not games,
+        "divisions": [
+            {"id": d, "name": division_names.get(d),
+             "size": sum(1 for t in teams if t["division_id"] == d)}
+            for d in sorted({t["division_id"] for t in teams})
+        ],
+        "teams": teams,
+        "games": games,
+        **outlook,
+    }

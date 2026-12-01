@@ -23,6 +23,12 @@ CREATE TABLE IF NOT EXISTS seasons (
     playoff_teams  INTEGER,
     scoring_type   TEXT,
     roster_slots   TEXT,        -- JSON: slot label -> count
+    divisions      TEXT,        -- JSON: [{id, name, size}], 2 of them until 2026
+    -- How ESPN breaks a tie for a playoff seed. Stored rather than assumed
+    -- because the playoff predictor's whole seeding order depends on it, and a
+    -- commissioner can change it in one click. `verify` fails if it is ever
+    -- anything but TOTAL_POINTS_SCORED, which is what the predictor implements.
+    seeding_rule   TEXT,
     complete       INTEGER NOT NULL DEFAULT 1,
     fetched_at     TEXT NOT NULL DEFAULT (datetime('now'))
 );

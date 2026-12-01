@@ -58,7 +58,7 @@ VIEWPORTS = [
 ]
 
 TABS = ["standings", "weekly", "luck", "h2h", "managers", "players", "moves",
-        "records"]
+        "records", "playoffs"]
 
 OVERFLOW = """
 () => {

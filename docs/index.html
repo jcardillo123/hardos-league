@@ -24,6 +24,7 @@
 
 <div class="tabs" id="tabs">
   <button class="tab active" data-view="standings">Standings</button>
+  <button class="tab" data-view="playoffs">Playoff Predictor</button>
   <button class="tab" data-view="weekly">Weekly</button>
   <button class="tab" data-view="luck">Luck &amp; Lineups</button>
   <button class="tab" data-view="h2h">Head to Head</button>
@@ -47,6 +48,14 @@
       unlike luck is the manager's own doing. Regular season only.
     </p>
     <div id="standings-body"></div>
+  </section>
+
+  <!-- --------------------------- playoff predictor ------------------- -->
+  <section class="view" id="view-playoffs">
+    <div id="po-head"></div>
+    <div id="po-picker"></div>
+    <div id="po-board"></div>
+    <p class="note" id="po-method"></p>
   </section>
 
   <!-- ------------------------------- weekly -------------------------- -->

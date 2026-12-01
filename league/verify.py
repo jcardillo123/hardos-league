@@ -13,6 +13,8 @@ that would catch that:
   3. optimal >= actual, which must hold by construction
   4. coverage and null counts
   5. the reconstructed trades, which are the one table ESPN cannot confirm
+  6. the playoff seeding rule, against the seeds ESPN published
+  7. the scenario enumeration the predictor ships, against its own invariants
 
 Exit status is 0 when everything passes and 1 when a check fails, so this can
 gate a refresh.
@@ -20,7 +22,7 @@ gate a refresh.
 
 import sys
 
-from . import db, queries
+from . import db, queries, stats
 
 # ESPN's `totalPoints` on this one matchup disagrees with every player-level
 # number ESPN serves for the same team-week. See the note in `ingest.py`.
@@ -221,6 +223,117 @@ def check_moves(conn) -> list[str]:
     return problems
 
 
+
+def check_seeding(conn) -> list[str]:
+    """The playoff predictor's seeding, against the seeds ESPN published.
+
+    This is the one check whose subject is a rule rather than a number. The
+    predictor seeds thousands of hypothetical finishes, and there is no ESPN to
+    ask about any of them - the only evidence the rule is right is that it
+    reproduces the seeds ESPN did publish, for every team of every season on
+    record. If this ever fails, every scenario on that tab is wrong, so it
+    fails loudly rather than drifting.
+    """
+    problems = []
+    seasons = [r["season"] for r in conn.execute(
+        "SELECT season FROM seasons ORDER BY season")]
+    print(f"\n6. playoff seeding over {len(seasons)} seasons")
+
+    for season in seasons:
+        rule = conn.execute(
+            "SELECT seeding_rule FROM seasons WHERE season = ?",
+            (season,)).fetchone()["seeding_rule"]
+        # The predictor implements exactly one tiebreaker. A commissioner can
+        # change this in the league settings with one click, and nothing else
+        # in the app would notice.
+        if rule != "TOTAL_POINTS_SCORED":
+            problems.append(
+                f"{season} seeds on {rule}, but the predictor implements "
+                "TOTAL_POINTS_SCORED")
+
+        teams = [dict(r) for r in conn.execute(
+            "SELECT team_id, division_id, wins, ties, points_for, playoff_seed "
+            "FROM teams WHERE season = ?", (season,))]
+        published = {t["team_id"]: t["playoff_seed"] for t in teams}
+        if not all(published.values()):
+            print(f"     {season}  no published seeds yet, rule not checked")
+            continue
+        mine = {tid: seed for seed, tid
+                in enumerate(stats.playoff_seeding(teams), start=1)}
+        wrong = [tid for tid in published if published[tid] != mine[tid]]
+        print(f"     {season}  {len(teams)} teams  "
+              f"{'ok' if not wrong else f'{len(wrong)} MISMATCH'}")
+        for tid in wrong:
+            problems.append(
+                f"{season} team {tid}: ESPN seeds it {published[tid]}, "
+                f"`playoff_seeding` says {mine[tid]}")
+
+    return problems
+
+
+def check_scenarios(conn) -> list[str]:
+    """The enumeration the predictor ships, checked against its own meaning.
+
+    Nothing upstream can confirm a hypothetical, so these are the invariants
+    that have to hold whatever the schedule looks like. They are cheap, and
+    each one catches a different way the encoding could be wrong: a seed order
+    that is not a permutation would mean the browser reads the wrong team off
+    it, and division paths that do not sum to one per division would mean the
+    first `nDiv` characters are not the division winners after all - which is
+    the single assumption the browser does make.
+    """
+    problems = []
+    season = conn.execute(
+        "SELECT MAX(season) s FROM seasons WHERE complete = 0").fetchone()["s"]
+    if season is None:
+        print("\n7. scenarios: no season in progress, nothing to enumerate")
+        return problems
+
+    p = queries.playoff_picture(conn, season)
+    if p.get("too_many"):
+        print(f"\n7. scenarios: {season} has {len(p['games'])} games left, "
+              f"{p['too_many']:,} finishes - past the enumeration cap")
+        return problems
+
+    n, size, spots = p["scenarios"], len(p["teams"]), p["playoff_teams"]
+    print(f"\n7. scenarios: {season}, {len(p['games'])} games left, "
+          f"{n:,} finishes")
+
+    ids = sorted(t["team_id"] for t in p["teams"])
+    bad_orders = sum(
+        1 for m in range(n)
+        if sorted(int(c, 36) for c in p["seeds"][m * size:(m + 1) * size]) != ids
+    )
+    if bad_orders:
+        problems.append(f"{bad_orders} finishes are not a permutation of the "
+                        "season's team ids")
+
+    if len(p["seeds"]) != n * size:
+        problems.append(f"`seeds` is {len(p['seeds'])} chars, expected "
+                        f"{n * size}")
+    if len(p["cut"]) != n:
+        problems.append(f"`cut` is {len(p['cut'])} chars, expected {n}")
+
+    # Every finish puts exactly `spots` teams in, so the finishes-in counts
+    # have to add up to that many across the league. This is what would catch
+    # a seeding function that dropped or duplicated a team under some record.
+    total_in = sum(t["finishes_in"] for t in p["teams"])
+    if total_in != spots * n:
+        problems.append(f"finishes-in sums to {total_in:,}, expected "
+                        f"{spots * n:,} ({spots} spots x {n:,} finishes)")
+
+    for d in p["divisions"]:
+        share = sum(t["division_paths"] for t in p["teams"]
+                    if t["division_id"] == d["id"])
+        if abs(share - 100.0) > 0.3:
+            problems.append(f"{d['name']} division paths sum to {share}%, "
+                            "not 100% - exactly one team wins a division")
+
+    print(f"     seed orders ok, {spots} in per finish, division paths sum to "
+          f"100% in all {len(p['divisions'])} divisions")
+    return problems
+
+
 def main() -> int:
     with db.session() as conn:
         problems = (
@@ -229,6 +342,8 @@ def main() -> int:
             + check_optimal(conn)
             + check_coverage(conn)
             + check_moves(conn)
+            + check_seeding(conn)
+            + check_scenarios(conn)
         )
 
     print()

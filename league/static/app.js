@@ -103,6 +103,11 @@ async function stat(path) {
     case "results": return file(`results-${seg[1]}.json`);
     case "careers": return file("careers.json");
     case "records": return file("records.json");
+    case "playoffs": {
+      const d = (await file("playoffs.json"))[seg[1]];
+      if (!d) throw new Error("No playoff picture stored for that season.");
+      return d;
+    }
 
     case "roster": {
       const d = await file(`rosters-${seg[1]}.json`);
@@ -179,6 +184,8 @@ function table(rows, cols, opts = {}) {
   // The wrapper is what scrolls sideways on a narrow screen. Without it a
   // 12-column table drags the whole page with it, and the sticky tabs slide
   // off the left edge.
+  // `rowCls` marks whole rows rather than cells - the playoff board uses it to
+  // draw the cut line under the last team that makes it.
   const html =
     `<div class="tscroll"><table id="${id}" class="sortable">` +
     `<thead><tr>${head}</tr></thead><tbody></tbody></table></div>`;
@@ -211,8 +218,10 @@ function table(rows, cols, opts = {}) {
           return `<td class="${c.left ? "left " : ""}${k}` +
                  `${i === pin ? " pin" : ""}">${body}</td>`;
         }).join("");
-        const click = opts.onRow ? ' class="clickable"' : "";
-        return `<tr${click} data-k="${esc(opts.rowKey ? opts.rowKey(r) : "")}">${tds}</tr>`;
+        const rc = [opts.onRow ? "clickable" : "",
+                    opts.rowCls ? opts.rowCls(r) : ""].filter(Boolean).join(" ");
+        return `<tr${rc ? ` class="${rc}"` : ""} ` +
+               `data-k="${esc(opts.rowKey ? opts.rowKey(r) : "")}">${tds}</tr>`;
       }).join("");
       el.querySelectorAll("thead th").forEach((th, i) =>
         th.classList.toggle("sorted", i === key));
@@ -357,6 +366,7 @@ function render() {
     standings: renderStandings, weekly: renderWeekly, luck: renderLuck,
     h2h: renderH2H, managers: renderCareers, players: renderPlayers,
     moves: renderMoves, records: renderRecords,
+    playoffs: renderPlayoffs,
   }[S.view];
   if (fn) fn().catch(showErr);
 }
@@ -401,7 +411,415 @@ async function renderStandings() {
 }
 
 /* ------------------------------------------------------------------ *
- *  2. weekly results
+ *  2. playoff predictor
+ * ------------------------------------------------------------------ */
+
+/* The season on screen, and the picks made against it.
+ *
+ * `PICKS[i]` is 1 when the home team of `games[i]` is picked to win, 0 when the
+ * away team is, and null when the game is left open - which is exactly what
+ * bit *i* of a scenario mask means. That correspondence is the whole design:
+ * a pick is a filter over masks, so every number on the page is a count, and
+ * the seeding rule that produced those masks lives in Python where `verify`
+ * can check it against ESPN. Nothing here knows how a seed is decided. */
+let PO = null;
+let PICKS = [];
+
+async function renderPlayoffs() {
+  const p = PO = await api(`/api/playoffs/${S.season}`);
+  PICKS = p.games.map(() => null);
+  p.idx = {};
+  p.seedChar = {};
+  p.teams.forEach((t, i) => {
+    p.idx[t.team_id] = i;
+    p.seedChar[t.team_id] = t.team_id.toString(36);
+  });
+  poDraw();
+}
+
+/* Everything is redrawn on every pick. Twelve cards and twelve rows is far
+   too little work to be worth diffing, and a full redraw cannot leave a stale
+   percentage next to a fresh one. */
+function poDraw() {
+  const p = PO;
+  const live = !p.over && !p.too_many;
+  $("po-head").innerHTML = poHead(p);
+  $("po-picker").innerHTML = live ? poControls() + poPicker() : poSchedule();
+
+  if (live) {
+    $("po-games").onclick = (ev) => {
+      const side = ev.target.closest(".mu-side");
+      if (!side) return;
+      const g = +side.dataset.g, bit = +side.dataset.bit;
+      PICKS[g] = PICKS[g] === bit ? null : bit;   // clicking it again reopens
+      poDraw();
+    };
+    $("po-clear").onclick = () => { PICKS = PICKS.map(() => null); poDraw(); };
+    $("po-chalk").onclick = () => {
+      // The better current seed wins every game. Not a prediction - just the
+      // one scenario everybody reaches for first.
+      PICKS = p.games.map((g) =>
+        p.teams[p.idx[g.home_team]].seed < p.teams[p.idx[g.away_team]].seed
+          ? 1 : 0);
+      poDraw();
+    };
+    $("po-random").onclick = () => {
+      PICKS = p.games.map(() => Math.random() < 0.5 ? 0 : 1);
+      poDraw();
+    };
+  }
+  poBoard();
+  $("po-method").innerHTML = poMethod(p);
+}
+
+function poHead(p) {
+  const items = [
+    ["Through", `Week ${p.weeks_played}`],
+    ["Playoff spots", `${p.playoff_teams} of ${p.n_teams}`],
+    ["Divisions", p.divisions.length],
+  ];
+  if (!p.over && !p.too_many) {
+    items.push(["Games left", p.games.length],
+               ["Ways to finish", p.scenarios.toLocaleString()]);
+  }
+  return `<div class="kv">` + items.map(([k, v]) =>
+    `<div><div class="k">${k}</div><div class="v">${v}</div></div>`
+  ).join("") + `</div>`;
+}
+
+function poControls() {
+  const picked = PICKS.filter((v) => v !== null).length;
+  return `<div class="po-sum">
+    <div><b>${picked}</b> of <b>${PICKS.length}</b> games picked</div>
+    <div class="dim">Click a manager to pick them to win. Click again to reopen.</div>
+    <span class="spacer"></span>
+    <button class="chip" id="po-chalk">Higher seed wins</button>
+    <button class="chip" id="po-random">Random finish</button>
+    <button class="chip" id="po-clear">Clear</button>
+  </div>`;
+}
+
+function poPicker() {
+  const cards = PO.games.map((g, i) => poCard(g, i)).join("");
+  return `<div class="matchups" id="po-games">${cards}</div>`;
+}
+
+/* The weekly matchup card with the scores taken out: same component, so a
+   phone that copes with the weekly grid copes with this one too. */
+function poCard(g, i) {
+  const side = (who, bit) => `
+    <div class="mu-side${PICKS[i] === bit ? " pick" : ""}"
+         data-g="${i}" data-bit="${bit}">
+      <div class="mu-name">
+        <span class="mu-owner">${esc(g[who + "_label"] || "?")}</span>
+        <span class="mu-team">${esc(g[who + "_abbrev"] || "")} &middot; ${esc(g[who + "_record"] || "")}</span>
+      </div>
+      <div class="pk-w">${PICKS[i] === bit ? "WINS" : ""}</div>
+    </div>`;
+  return `<div class="mu">
+    <div class="mu-head">
+      <span>Week ${g.week}</span>
+      <span>${PICKS[i] === null ? "open" : "picked"}</span>
+    </div>
+    ${side("away", 0)}
+    ${side("home", 1)}
+  </div>`;
+}
+
+/* Shown instead of the picker when there is nothing to pick: a finished
+   season, or one still too far out to enumerate. */
+function poSchedule() {
+  if (PO.over || !PO.games.length) return "";
+  return `<div class="matchups">` + PO.games.map((g) => `<div class="mu">
+    <div class="mu-head"><span>Week ${g.week}</span><span>not played</span></div>
+    <div class="mu-side"><div class="mu-name">
+      <span class="mu-owner">${esc(g.away_label || "?")}</span>
+      <span class="mu-team">${esc(g.away_record || "")}</span></div></div>
+    <div class="mu-side"><div class="mu-name">
+      <span class="mu-owner">${esc(g.home_label || "?")}</span>
+      <span class="mu-team">${esc(g.home_record || "")}</span></div></div>
+  </div>`).join("") + `</div>`;
+}
+
+/* Count the finishes the current picks still allow.
+ *
+ * Division winners take the first `nDiv` seeds of every order, so who won a
+ * division is readable straight off the seeding without the browser knowing
+ * what put them there. */
+function poTally(picks) {
+  const p = PO, n = p.games.length, size = p.teams.length;
+  const spots = p.playoff_teams, nDiv = p.divisions.length;
+  const made = new Array(size).fill(0);
+  const div = new Array(size).fill(0);
+  const hist = p.teams.map(() => new Array(size).fill(0));
+  let kept = 0, cuts = 0;
+
+  for (let m = 0; m < p.scenarios; m++) {
+    let ok = true;
+    for (let i = 0; i < n; i++) {
+      if (picks[i] !== null && ((m >> i) & 1) !== picks[i]) { ok = false; break; }
+    }
+    if (!ok) continue;
+    kept++;
+    if (p.cut[m] === "1") cuts++;
+    const off = m * size;
+    for (let s = 0; s < size; s++) {
+      const i = p.idx[parseInt(p.seeds[off + s], 36)];
+      hist[i][s]++;
+      if (s < spots) made[i]++;
+      if (s < nDiv) div[i]++;
+    }
+  }
+  return { kept, cuts, made, div, hist };
+}
+
+function poBoard() {
+  const p = PO, spots = p.playoff_teams;
+
+  if (p.too_many) {
+    $("po-board").innerHTML =
+      `<h2>Standings</h2><div id="po-table"></div>`;
+    mount("po-table", table(p.teams, [
+      { key: "seed", label: "Seed" },
+      { key: "owner_label", label: "Manager", left: true, pin: true },
+      { key: "team_name", label: "Team", left: true },
+      { key: "division_name", label: "Division", left: true },
+      { key: "wins", label: "Rec", fmt: (r) => poRec(r), sort: (r) => r.wins },
+      { key: "points_for", label: "PF", fmt: (r) => n1(r.points_for) },
+    ], { sortBy: 0, desc: false, rowCls: (r) => r.seed === spots ? "cutline" : "" }));
+    return;
+  }
+
+  const t = poTally(PICKS);
+  const settled = t.kept === 1;
+  const picked = PICKS.filter((v) => v !== null).length;
+  const pct = (k) => t.kept ? 100 * k / t.kept : 0;
+
+  // Records carry the picked games. Showing today's 9-3 beside the seed a
+  // fully-picked season ends on would be two different seasons in one row.
+  const proj = p.teams.map((tm) => [tm.wins, tm.losses, tm.ties]);
+  PICKS.forEach((v, gi) => {
+    if (v === null) return;
+    const g = p.games[gi];
+    proj[p.idx[v ? g.home_team : g.away_team]][0]++;
+    proj[p.idx[v ? g.away_team : g.home_team]][1]++;
+  });
+
+  const rows = p.teams.map((tm, i) => {
+    const seeds = [];
+    t.hist[i].forEach((k, s) => { if (k) seeds.push(s + 1); });
+    let top = 0;
+    t.hist[i].forEach((k, s) => { if (k > t.hist[i][top]) top = s; });
+    return { ...tm, i,
+      live_paths: pct(t.made[i]), live_div: pct(t.div[i]),
+      pw: proj[i][0], pl: proj[i][1], pt: proj[i][2],
+      low: seeds[0], high: seeds[seeds.length - 1], likely: top + 1 };
+  });
+
+  const cols = [
+    { key: "seed", label: settled ? "Seed" : "Now",
+      fmt: (r) => settled ? `<b>${r.low}</b>` : r.seed,
+      sort: (r) => settled ? r.low : r.seed },
+    { key: "owner_label", label: "Manager", left: true, pin: true,
+      fmt: (r) => esc(r.owner_label) + poFlags(r, settled, spots) },
+    { key: "pw", label: picked ? "Proj" : "Rec", sort: (r) => r.pw,
+      fmt: (r) => `${r.pw}-${r.pl}` + (r.pt ? `-${r.pt}` : "") },
+    { key: "points_for", label: "PF", fmt: (r) => n1(r.points_for) },
+  ];
+  if (settled) {
+    cols.push({ key: "live_paths", label: "Result",
+      fmt: (r) => r.low <= spots
+        ? `<span class="num-good">IN</span>`
+        : `<span class="dim">out</span>` });
+  } else {
+    cols.push(
+      { key: "live_paths", label: "Paths %",
+        fmt: (r) => bar(r.live_paths, "var(--accent)") },
+      { key: "live_div", label: "Division %",
+        fmt: (r) => r.live_div ? bar(r.live_div, "var(--me)") : `<span class="dim">&ndash;</span>` },
+      { key: "likely", label: "Seed",
+        fmt: (r) => r.low === r.high ? `<b>${r.low}</b>`
+          : `${r.low}&ndash;${r.high} <span class="dim">lk ${r.likely}</span>` });
+  }
+  cols.push({ key: "division_name", label: "Division", left: true });
+
+  const head = settled
+    ? `<h2>How that season ends</h2><p class="note">Every game is picked, so
+       this is one finish, seeded the way ESPN would seed it. <b>PF</b> is
+       still what everyone has actually scored &mdash; a scenario sets wins,
+       not points, and points are what breaks a tie.</p>`
+    : `<h2>Where that leaves everyone</h2><p class="note">Counted over the
+       <b>${t.kept.toLocaleString()}</b> of ${p.scenarios.toLocaleString()}
+       finishes your picks still allow;
+       ${picked ? "<b>Proj</b> counts the games you have picked. " : ""}Click
+       a manager for their own games,
+       what each of their records gets them, and who to root for.</p>`;
+
+  $("po-board").innerHTML = head + `<div id="po-table"></div>`;
+  mount("po-table", table(rows, cols, {
+    sortBy: 0, desc: false,
+    rowKey: (r) => r.i,
+    rowCls: (r) => (settled ? r.low : r.seed) === spots ? "cutline" : "",
+    onRow: (k) => poTeam(+k),
+  }));
+}
+
+const poRec = (r) => `${r.wins}-${r.losses}` + (r.ties ? `-${r.ties}` : "");
+
+function poFlags(r, settled, spots) {
+  if (settled) return "";
+  if (r.live_paths >= 100) return `<span class="flag good">CLINCHED</span>`;
+  if (r.live_paths <= 0) return `<span class="flag">ELIMINATED</span>`;
+  if (r.own_destiny && !PICKS.some((v) => v !== null)) {
+    return `<span class="flag mute">WIN OUT AND IN</span>`;
+  }
+  return "";
+}
+
+/* One manager's own position: their remaining games, what each of their own
+   records is worth, and where the leverage sits in everybody else's. */
+function poTeam(i) {
+  const p = PO, size = p.teams.length, spots = p.playoff_teams;
+  const tm = p.teams[i], n = p.games.length;
+  const ch = p.seedChar[tm.team_id];
+  const seedOf = (m) => p.seeds.indexOf(ch, m * size) - m * size + 1;
+  const fits = (m, picks) => {
+    for (let g = 0; g < n; g++) {
+      if (picks[g] !== null && ((m >> g) & 1) !== picks[g]) return false;
+    }
+    return true;
+  };
+
+  const mine = [], homeBit = [];
+  p.games.forEach((g, gi) => {
+    if (g.home_team === tm.team_id || g.away_team === tm.team_id) {
+      mine.push(gi);
+      homeBit.push(g.home_team === tm.team_id ? 1 : 0);
+    }
+  });
+
+  // Picks on this manager's own games are set aside for the record breakdown.
+  // The question it answers is "what is each of my own finishes worth", so
+  // honouring a pick on one of them would collapse it to a single row.
+  const others = PICKS.map((v, gi) => mine.includes(gi) ? null : v);
+  const buckets = new Map();
+  for (let m = 0; m < p.scenarios; m++) {
+    if (!fits(m, others)) continue;
+    let w = 0;
+    mine.forEach((gi, k) => { if (((m >> gi) & 1) === homeBit[k]) w++; });
+    const b = buckets.get(w) || [0, 0];
+    b[1]++;
+    if (seedOf(m) <= spots) b[0]++;
+    buckets.set(w, b);
+  }
+  const recRows = [...buckets.entries()].sort((a, b) => b[0] - a[0]).map(
+    ([w, [got, tot]]) => `<tr><td class="left">Win ${w} of ${mine.length}</td>` +
+      `<td>${bar(100 * got / tot, "var(--accent)")}</td>` +
+      `<td class="dim">${tot.toLocaleString()} finishes</td></tr>`).join("");
+
+  // Leverage: how much each still-open game somebody else plays is worth to
+  // this manager. The side with the higher number is the one to root for.
+  const lev = [];
+  for (let g = 0; g < n; g++) {
+    if (PICKS[g] !== null || mine.includes(g)) continue;
+    const share = [0, 0].map((_, bit) => {
+      let got = 0, tot = 0;
+      for (let m = 0; m < p.scenarios; m++) {
+        if (((m >> g) & 1) !== bit || !fits(m, PICKS)) continue;
+        tot++;
+        if (seedOf(m) <= spots) got++;
+      }
+      return tot ? 100 * got / tot : 0;
+    });
+    const gm = p.games[g];
+    lev.push({ week: gm.week, away: gm.away_label, home: gm.home_label,
+               awayPct: share[0], homePct: share[1],
+               swing: Math.abs(share[1] - share[0]) });
+  }
+  lev.sort((a, b) => b.swing - a.swing);
+  const levRows = lev.map((l) => {
+    const root = l.homePct >= l.awayPct ? l.home : l.away;
+    return `<tr><td class="left">W${l.week} ${esc(l.away)} at ${esc(l.home)}</td>` +
+      `<td class="left">${l.swing < 0.05 ? '<span class="dim">no effect</span>'
+        : "root for <b>" + esc(root) + "</b>"}</td>` +
+      `<td class="${cls(l.swing)}">${l.swing < 0.05 ? "&ndash;"
+        : n1(l.swing)}</td></tr>`;
+  }).join("");
+
+  const t = poTally(PICKS);
+  const seedRows = t.hist[i].map((k, s) => k
+    ? `<tr><td>Seed ${s + 1}</td><td>${bar(100 * k / t.kept, s + 1 <= spots
+        ? "var(--good)" : "var(--panel-3)")}</td></tr>` : "").join("");
+
+  const mineRows = mine.map((gi, k) => {
+    const g = p.games[gi];
+    const foe = homeBit[k] ? g.away_label : g.home_label;
+    const state = PICKS[gi] === null ? '<span class="dim">open</span>'
+      : PICKS[gi] === homeBit[k] ? '<span class="num-good">picked to win</span>'
+      : '<span class="num-bad">picked to lose</span>';
+    return `<tr><td class="left">Week ${g.week}</td>` +
+           `<td class="left">vs ${esc(foe)}</td><td>${state}</td></tr>`;
+  }).join("");
+
+  openDialog(
+    `${esc(tm.owner_label)} <span class="dim">&middot; ${esc(tm.team_name)}</span>`,
+    `<div class="kv">
+       <div><div class="k">Record</div><div class="v">${poRec(tm)}</div></div>
+       <div><div class="k">Points</div><div class="v">${n1(tm.points_for)}</div></div>
+       <div><div class="k">Seed now</div><div class="v">${tm.seed}</div></div>
+       <div><div class="k">Makes it in</div>
+            <div class="v">${n1(100 * t.made[i] / t.kept)}%</div></div>
+       <div><div class="k">Division</div>
+            <div class="v">${n1(100 * t.div[i] / t.kept)}%</div></div>
+     </div>
+     <p class="note">${esc(tm.division_name || "")} &mdash; winning the division
+       is worth a top-${p.divisions.length} seed here, which is why it moves the
+       seeding more than the record does.</p>
+     <h2>Their remaining games</h2>
+     <table><tbody>${mineRows}</tbody></table>
+     <h2>What each of their own finishes is worth</h2>
+     <p class="note">Counted with everybody else's games left as you picked
+       them, and their own set aside.</p>
+     <table><tbody>${recRows}</tbody></table>
+     ${levRows ? `<h2>Who to root for</h2>
+       <p class="note">The number is the gap between their odds if one side
+         wins and their odds if the other does &mdash; how much somebody
+         else's game is actually worth to them. Biggest first.</p>
+       <table><tbody>${levRows}</tbody></table>` : ""}
+     <h2>Where they are seeded</h2>
+     <table><tbody>${seedRows}</tbody></table>`);
+}
+
+function poMethod(p) {
+  const seeding = `Seeding follows ESPN: the best team in each division takes
+    one of the top ${p.divisions.length} seeds, then the rest of the field by
+    record, with ties broken on total points scored.`;
+  if (p.over) {
+    return `${p.season} is in the books &mdash; this is the final seeding.
+      ${seeding} It reproduces the seeds ESPN published for every season on
+      record, which is what makes it safe to seed a hypothetical one.`;
+  }
+  if (p.too_many) {
+    return `${p.games.length} regular-season games are still unplayed, which is
+      ${p.too_many.toLocaleString()} ways for the season to finish &mdash; too
+      many to work through one at a time. Exact scenarios open up with two
+      weeks to go. ${seeding}`;
+  }
+  return `All ${p.scenarios.toLocaleString()} ways the last
+    ${p.games.length} games can fall are counted, every game both ways, so
+    <b>Paths %</b> is the share of those finishes a manager gets in on. It is
+    not a forecast: nothing here knows which teams are good, and a 9&ndash;3
+    team and a 2&ndash;10 team are both a coin flip. What that makes it good
+    for is the absolutes &mdash; clinched means clinched, and eliminated means
+    there is no combination of results left that gets them in.
+    ${seeding} Points are held at what each team has already scored, because a
+    scenario sets wins and losses and cannot set scores; in
+    <b>${n1(p.cut_pct)}%</b> of finishes the cut line falls between two teams on
+    the same record, which means it comes down to points.`;
+}
+
+/* ------------------------------------------------------------------ *
+ *  3. weekly results
  * ------------------------------------------------------------------ */
 
 async function renderWeekly() {
@@ -496,7 +914,7 @@ async function toggleRoster(sideEl) {
 }
 
 /* ------------------------------------------------------------------ *
- *  3. luck and lineup misses
+ *  4. luck and lineup misses
  * ------------------------------------------------------------------ */
 
 $("luck-scope").onchange = () => renderLuck().catch(showErr);
@@ -557,7 +975,7 @@ async function renderLuck() {
 }
 
 /* ------------------------------------------------------------------ *
- *  4. head to head
+ *  5. head to head
  * ------------------------------------------------------------------ */
 
 $("h2h-regular").onchange = () => { S.h2h = null; renderH2H().catch(showErr); };
@@ -619,7 +1037,7 @@ async function openRivalry(a, b) {
 }
 
 /* ------------------------------------------------------------------ *
- *  5. managers
+ *  6. managers
  * ------------------------------------------------------------------ */
 
 async function renderCareers() {
@@ -692,7 +1110,7 @@ async function openManager(guid) {
 }
 
 /* ------------------------------------------------------------------ *
- *  6. players
+ *  7. players
  * ------------------------------------------------------------------ */
 
 $("player-season").onchange = () => renderPlayers().catch(showErr);
@@ -793,7 +1211,7 @@ async function renderPlayers() {
 }
 
 /* ------------------------------------------------------------------ *
- *  7. trades and waivers
+ *  8. trades and waivers
  * ------------------------------------------------------------------ */
 
 /* A+ and A share a colour, and so would A and B if the eye could not tell
@@ -972,7 +1390,7 @@ function openTrade(t) {
 }
 
 /* ------------------------------------------------------------------ *
- *  8. record book
+ *  9. record book
  * ------------------------------------------------------------------ */
 
 const RECORD_SPECS = [

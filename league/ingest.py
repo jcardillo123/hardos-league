@@ -94,12 +94,14 @@ def ingest_season(conn, session, season: int, refresh: bool = False) -> dict:
     db.replace_season(conn, season)
     conn.execute(
         "INSERT INTO seasons (season, league_name, n_teams, reg_weeks, "
-        "total_weeks, playoff_teams, scoring_type, roster_slots, complete) "
-        "VALUES (?,?,?,?,?,?,?,?,?)",
+        "total_weeks, playoff_teams, scoring_type, roster_slots, divisions, "
+        "seeding_rule, complete) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         (season, settings.get("name"), len(teams), reg_weeks,
          max(weeks) if weeks else 0, sched_cfg.get("playoffTeamCount"),
          (settings.get("scoringSettings") or {}).get("scoringType"),
          json.dumps({SLOT.get(int(k), k): v for k, v in slots.items() if v}),
+         json.dumps(sched_cfg.get("divisions") or []),
+         sched_cfg.get("playoffSeedingRule"),
          0 if season >= CURRENT_SEASON else 1),
     )
 

@@ -214,7 +214,7 @@ tbody tr.clickable { cursor: pointer; }
   width: 100%;
 }
 .bar {
-  width: 54px;
+  width: 46px;
   height: 7px;
   border-radius: 99px;
   background: var(--panel-3);
@@ -225,7 +225,7 @@ tbody tr.clickable { cursor: pointer; }
 
 /* diverging bar, centred: used for luck */
 .dbar {
-  width: 104px;
+  width: 88px;
   height: 8px;
   background: var(--panel-3);
   border-radius: 2px;
@@ -307,6 +307,51 @@ tbody tr.clickable { cursor: pointer; }
 .bench-row td { color: var(--muted); }
 .bench-row .pos { opacity: .55; }
 
+/* --------------------------- playoff predictor -------------------------- */
+
+/* The pick cards are weekly matchup cards with the scores taken out, so they
+   inherit the `.mu` grid and everything that makes it survive a phone. Only
+   the picked state is new. */
+.mu-side.pick {
+  background: rgba(77, 163, 255, .1);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.pk-w {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: .4px;
+  color: var(--accent);
+  min-width: 34px;
+  text-align: right;
+}
+
+.po-sum {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 9px 12px;
+  margin-bottom: 12px;
+  font-size: 12.5px;
+}
+.po-sum .chip { margin: 0; }
+
+/* The playoff cut. Drawn on the row rather than between rows because
+   `border-collapse` has no gap to put a line in, and it has to stay put while
+   the table is sorted by a different column. */
+tbody tr.cutline td { border-bottom: 2px solid var(--me); }
+
+/* ------------------------------ record book ----------------------------- */
+
+/* Every other table in the site is figures, which is why `tbody td` is
+   nowrap. These rows are sentences - "X beat Y - 2026 wk11" - sitting in a
+   grid cell about 430px wide, so they wrap rather than scroll sideways
+   inside a card. The site has to survive a longer name than today's. */
+#records-body tbody td.left { white-space: normal; }
+
 /* -------------------------------- h2h ----------------------------------- */
 
 .matrix-scroll { overflow-x: auto; padding-bottom: 6px; }
@@ -340,6 +385,17 @@ table.matrix td.none { color: #4a535f; }
   border-radius: 4px;
   padding: 1px 5px;
   margin-left: 7px;
+}
+/* The base flag is a warning; the predictor also has good news to deliver. */
+.flag.good {
+  color: var(--good);
+  border-color: rgba(6, 214, 160, .4);
+  background: rgba(6, 214, 160, .1);
+}
+.flag.mute {
+  color: var(--muted);
+  border-color: var(--line);
+  background: var(--panel-2);
 }
 
 /* Trade grades. Six letters, four colours: the pill has to be legible running
